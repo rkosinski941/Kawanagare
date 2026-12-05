@@ -28,6 +28,7 @@ Git and GitHub are only an export of what Kawa already knows. The product is sti
 ## Repository layout
 
 - [`m3/`](m3/) — current. The weave, pools, and the flow log are the source of truth. Git is an export only. See [docs/kawanagare-m3-spec-v6.md](docs/kawanagare-m3-spec-v6.md).
+- [`viewer/`](viewer/) — read-only attribution viewer: a JSON query API and CLI over the `m3/` engine, and a static HTML page. See [viewer/README.md](viewer/README.md).
 - [`legacy/m1/`](legacy/m1/) — retired M1 git-native CLI, kept for reference. It is not maintained and it is not in CI.
 
 ## Contributing

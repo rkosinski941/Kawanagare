@@ -23,3 +23,5 @@ jobs:
         run: node --test m3/
       - name: Run M3 demo
         run: node m3/demo.mjs
+      - name: Run viewer tests
+        run: node --test viewer/
