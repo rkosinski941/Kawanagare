@@ -17,9 +17,10 @@ The tests are the zero-dependency Node suite under `m3/`. Use Node 20 or newer. 
 ```
 node --test m3/
 node m3/demo.mjs
+node --test viewer/
 ```
 
-`node --test m3/` checks the weave, pools, snags, rafts, and the flow log. `node m3/demo.mjs` carries one move onto an older stream.
+`node --test viewer/` checks the read-only attribution viewer. `node --test m3/` checks the weave, pools, snags, rafts, and the flow log. `node m3/demo.mjs` carries one move onto an older stream.
 
 ## License
 
