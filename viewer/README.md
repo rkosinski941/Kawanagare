@@ -20,7 +20,8 @@ node viewer/cli.mjs lines   --repo <repo.json> --stream <name> --path <file> [--
 node viewer/cli.mjs moves   --repo <repo.json> --stream <name>
 node viewer/cli.mjs move    --repo <repo.json> --stream <name> --move <id>
 node viewer/cli.mjs line    --repo <repo.json> --stream <name> --line <id>
-node viewer/cli.mjs html    --repo <repo.json> --stream <name> --out <file.html> [--inactive none|stream|all] [--title <text>]
+node viewer/cli.mjs tree    --repo <repo.json> [--stream <name>]
+node viewer/cli.mjs html    --repo <repo.json> --out <file.html> [--stream <name>] [--inactive none|stream|all] [--title <text>]
 ```
 
 `--pretty` indents JSON output. Exit codes: `0` ok, `1` query error (`{"error":{"code","message"}}` on stderr), `2` usage error.
@@ -41,6 +42,7 @@ Open a stream once, then query the context. A context is one `inspect` snapshot 
 | `streamMoves(ctx)` | `kawa-viewer/moves/v1` | moves on the stream in flow-log order, each with `files` touched and `totals`; `moves_not_on_stream` |
 | `moveLines(ctx, moveId)` | `kawa-viewer/move/v1` | `added` lines, `removed` lines, `nodes_created`, `entries_added`, `entries_removed` |
 | `lineInfo(ctx, lineId)` | `kawa-viewer/line/v1` | one line, plus `replaces_chain` |
+| `streamTree(ctx|repo)` | `kawa-viewer/tree/v1` | every stream, inferred parent, fork point, divergence; `forest` |
 | `toJson(value)` | string | canonical JSON |
 
 Line object fields:
@@ -69,18 +71,40 @@ Move footprint row (`streamMoves().moves[].files[]`): `node`, `node_kind`, `path
 
 `warnings` entry: `{code: "duplicate_record_id", record: line|node|entry, id, moves[]}`. Two moves defined one id. The engine keeps the last record (`indexScripts`, last-wins) and raises no snag. The viewer reports the engine's choice and this warning. See ENGINE-GAPS below.
 
+## Stream tree (`streamTree`)
+
+`parent_rule`: `inferred_longest_prefix_v1`. A `via:fork` carry stores the carried moves and `parent: null` on the event; it does not name the source stream (EG-V4). The viewer infers the parent and sets `parent_inferred: true`.
+
+Rule: the parent is the stream whose move list, at or before the fork event, has the longest prefix of the fork's carried moves. A stream that obtained exactly those moves only via a `via:fork` carry of the same list is a sibling, not a parent. If two or more streams tie, the tree sets `parent_ambiguous: true`, records `tied_streams` on `infer_basis` and in `warnings`, and then picks the UTF-16-earliest name. If no candidate has a nonzero prefix, `parent` is null and a `parent_unresolved` warning is recorded. Root streams (no `via:fork` carry) have `parent: null` and `parent_inferred: false`.
+
+Per-stream fields:
+
+```
+stream, parent, parent_inferred, parent_ambiguous, fork_point, shared_moves, carried_moves,
+match (exact|prefix|none), moves, diverged_moves, pulled_since_fork, parent_diverged_moves, infer_basis
+```
+
+- `fork_point`: last id in `shared_moves`, or null.
+- `diverged_moves`: this stream's current moves that are not in `shared_moves`.
+- `pulled_since_fork`: carried or shared moves no longer on this stream.
+- `parent_diverged_moves`: the parent's current moves that are not in `shared_moves`.
+- `forest`: roots in name order, each with `children` in name order.
+- A context from `openStreamView` sets `focused_stream`; a repo leaves it null.
+
 ## HTML page (`viewer/html.mjs`, `cli.mjs html`)
 
-Sections: header (stream, exportable, snag count, file and move counts), file tree (nav), move list (per move: author, purpose, file count, lines added, active, inactive, removed; collapsed per-file rows), one table per file (line number, move chip, line id, text; anchors `#line:<id>`, `#file:<path>`, `#move:<id>`), per file a collapsed table of inactive lines. `<script type="application/json" id="kawa-viewer-data">` holds the `streamFiles` and `streamMoves` documents (no line text). Same input, same bytes.
+`--stream` is optional. Omit it to render every stream in one file; include it to render one stream. The page always has a stream-tree section (`#stream-tree`): an SVG (rows = streams, boxes = moves in flow-log order, a connector at each fork point) and a nested list. Stream names link to `#stream:<name>` when that stream's view is in the file, otherwise to `#tree-stream:<name>` on the list row.
+
+Other sections: header (stream, exportable, snag count, file and move counts), file tree (nav), move list (per move: author, purpose, file count, lines added, active, inactive, removed; collapsed per-file rows), one table per file (line number, move chip, line id, text; anchors `#line:<id>`, `#file:<path>`, `#move:<id>`; prefixed with the stream name when the file holds more than one stream), per file a collapsed table of inactive lines. `<script type="application/json" id="kawa-viewer-data">` holds the `streamFiles`, `streamMoves` and `streamTree` documents (no line text). Same input, same bytes.
 
 ## Tests
 
 | File | Covers |
 |---|---|
-| `api.test.mjs` | attribution, active/inactive and every `inactive_reason`, inactive modes, move footprints and line lists, line chains, hand-written ids, redaction, whole-content files, duplicate-id warning, errors, determinism, repo not mutated |
-| `html.test.mjs` | page content, escaping of hostile text, ids and titles, internal links, determinism, data block |
-| `cli.test.mjs` | argument parsing, exit codes, JSON output, html receipt, repo file unchanged |
-| `hearth.e2e.test.mjs` | real record, read-only; skipped when the record or staged trees are absent. Env: `KAWA_VIEWER_HEARTH_REPO`, `KAWA_VIEWER_HEARTH_TREES` |
+| `api.test.mjs` | attribution, active/inactive and every `inactive_reason`, inactive modes, move footprints and line lists, line chains, hand-written ids, redaction, whole-content files, duplicate-id warning, stream tree (multi-level forks, ambiguous parent, determinism), errors, repo not mutated |
+| `html.test.mjs` | page content, escaping of hostile text, ids and titles, internal links, stream tree (fork labels, all-streams page, ambiguous warning), determinism, data block |
+| `cli.test.mjs` | argument parsing, exit codes, JSON output, `tree` command, html receipt (one stream and all streams), repo file unchanged |
+| `hearth.e2e.test.mjs` | real record, read-only; skipped when the record or staged trees are absent. Env: `KAWA_VIEWER_HEARTH_REPO`, `KAWA_VIEWER_HEARTH_TREES`. Includes the stream tree: hearth root, both v304 streams forked after v3.0.3, then diverging. |
 | `gate.test.mjs` | `index.mjs` imports every `*.test.mjs` |
 
 ## ENGINE-GAPS (flagged, not patched)
@@ -89,4 +113,5 @@ Sections: header (stream, exportable, snag count, file and move counts), file tr
 EG-V1  indexScripts last-wins on duplicate line, node and entry ids; no snag. The viewer warns (duplicate_record_id).
 EG-V2  The engine exposes no per-line history order for inactive lines. The page lists inactive lines apart from the live text, not interleaved at their old positions.
 EG-V3  The saved-repo file format has no engine writer or reader in m3/; replayRepo takes the parsed object. The viewer reads {scripts, streams, repoEvents, seq}.
+EG-V4  forkStream writes a via:fork carry with the carried moves, but the event's parent field is the previous event on the new stream (null) and the source stream name is not stored. The viewer infers the parent (parent_rule inferred_longest_prefix_v1) and sets parent_inferred. Not patched in the engine.
 ```

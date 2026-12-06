@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { fileLines, lineInfo, moveLines, openStreamView, streamFiles, streamMoves, toJson, loadRepo } from './api.mjs';
+import { fileLines, lineInfo, loadRepo, moveLines, openStreamView, streamFiles, streamMoves, streamTree, toJson } from './api.mjs';
 import { splitLines } from '../m3/mint.mjs';
 
 const REPO = process.env.KAWA_VIEWER_HEARTH_REPO || '/workspace/hearth-kawa-mint/out/repo.json';
@@ -180,4 +180,33 @@ test('hearth e2e: other streams answer from the same record; output is determini
   assert.equal(streamFiles(asbuilt).files.length, 30);
   const sibling = streamFiles(openStreamView(repo, STREAM)).files.length;
   assert.equal(sibling, 30, 'the live stream still shows 30 files after the as-built check-ins');
+});
+
+test('hearth e2e: stream tree forks live and asbuilt off hearth after v3.0.3', { skip }, () => {
+  const repo = loadRepo(REPO);
+  const doc = streamTree(repo);
+  assert.equal(doc.warnings.length, 0);
+  assert.deepEqual(doc.forest, [{
+    stream: 'hearth',
+    children: [
+      { stream: 'hearth.v304.asbuilt', children: [] },
+      { stream: 'hearth.v304.live', children: [] },
+    ],
+  }]);
+  const by = Object.fromEntries(doc.streams.map((s) => [s.stream, s]));
+  assert.equal(by.hearth.parent, null);
+  assert.equal(by.hearth.parent_inferred, false);
+  assert.deepEqual(by.hearth.moves, ['hearth.v3.0.2.seed', 'hearth.v3.0.3']);
+  for (const name of ['hearth.v304.live', 'hearth.v304.asbuilt']) {
+    assert.equal(by[name].parent, 'hearth');
+    assert.equal(by[name].parent_inferred, true);
+    assert.equal(by[name].parent_ambiguous, false);
+    assert.equal(by[name].match, 'exact');
+    assert.equal(by[name].fork_point, 'hearth.v3.0.3');
+    assert.deepEqual(by[name].shared_moves, ['hearth.v3.0.2.seed', 'hearth.v3.0.3']);
+    assert.deepEqual(by[name].parent_diverged_moves, []);
+  }
+  assert.deepEqual(by['hearth.v304.live'].diverged_moves, ['hearth.v3.0.4']);
+  assert.deepEqual(by['hearth.v304.asbuilt'].diverged_moves, ['hearth.v3.0.4.asbuilt', 'hearth.v3.0.4.streaming-json']);
+  assert.equal(toJson(streamTree(openStreamView(repo, STREAM)).forest), toJson(doc.forest));
 });

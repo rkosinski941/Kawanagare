@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 
 import { checkin, createRepo } from '../m3/engine.mjs';
 import { withIntent } from '../m3/fixture.mjs';
-import { renderHtml, esc } from './html.mjs';
-import { makeViewerRepo } from './fixture.mjs';
+import { renderHtml, esc, streamTreeSvg } from './html.mjs';
+import { streamTree } from './api.mjs';
+import { makeAmbiguousForkRepo, makeForkTreeRepo, makeViewerRepo } from './fixture.mjs';
 
 function dataBlock(html) {
   const m = html.match(/<script type="application\/json" id="kawa-viewer-data">([\s\S]*?)<\/script>/);
@@ -29,7 +30,11 @@ test('page: header, moves, files, per-line attribution, inactive lines', () => {
   assert.match(html, /<td>m3<\/td><td class="txt">three<\/td>/);
   // No script other than the JSON data block, and no external references.
   assert.equal([...html.matchAll(/<script/g)].length, 1);
-  assert.ok(!/https?:\/\//.test(html));
+  const hrefs = [...html.matchAll(/\b(?:href|src)=["']([^"']+)/g)].map((m) => m[1]);
+  assert.ok(hrefs.every((h) => h.startsWith('#') || h.startsWith('?')), `no external href/src, got ${hrefs.filter((h) => !h.startsWith('#')).join(', ')}`);
+  assert.match(html, /<section id="stream-tree">/);
+  assert.match(html, /<svg class="stream-tree"/);
+  assert.match(html, /fork after m3/);
 });
 
 test('page: inactive none omits the inactive tables', () => {
@@ -101,4 +106,42 @@ test('page: line without trailing newline is marked', () => {
 
 test('page: unknown stream throws', () => {
   assert.throws(() => renderHtml(makeViewerRepo(), 'nope'), (err) => err.code === 'unknown_stream');
+});
+
+test('page: stream tree shows forks, divergence, and links into each stream view', () => {
+  const html = renderHtml(makeForkTreeRepo(), null);
+  assert.match(html, /<title>KawaNagare streams<\/title>/);
+  assert.match(html, /streams=3/);
+  for (const name of ['trunk', 'mid', 'leaf']) {
+    assert.match(html, new RegExp(`id="stream:${name}"`));
+    assert.match(html, new RegExp(`href="#stream:${name}"`));
+  }
+  assert.match(html, /fork after b/);
+  assert.match(html, /fork after c/);
+  assert.match(html, /\+c/);
+  const data = dataBlock(html);
+  assert.equal(data.stream, null);
+  assert.deepEqual(data.streams, ['leaf', 'mid', 'trunk']);
+  assert.equal(data.tree.forest[0].stream, 'trunk');
+  assert.equal(data.tree.forest[0].children[0].stream, 'mid');
+  // SVG includes every move id as a box label.
+  const svg = html.slice(html.indexOf('<svg class="stream-tree"'), html.indexOf('</svg>') + 6);
+  for (const id of ['a', 'b', 'c', 'd']) assert.ok(svg.includes(`>${id}</text>`), id);
+  const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
+  const hrefs = [...html.matchAll(/href="#([^"]+)"/g)].map((m) => m[1]);
+  for (const href of hrefs) assert.ok(ids.has(href), `missing target ${href}`);
+});
+
+test('page: ambiguous parent warning appears in the stream tree', () => {
+  const html = renderHtml(makeAmbiguousForkRepo(), 'gamma');
+  assert.match(html, /parent_ambiguous/);
+  assert.match(html, /parent ambiguous/);
+  assert.equal(dataBlock(html).tree.warnings[0].parent, 'alpha');
+});
+
+test('streamTreeSvg: equal input, equal bytes', () => {
+  const tree = streamTree(makeForkTreeRepo());
+  const a = streamTreeSvg(tree, { renderedStreams: ['trunk', 'mid', 'leaf'], multi: true });
+  assert.equal(streamTreeSvg(tree, { renderedStreams: ['trunk', 'mid', 'leaf'], multi: true }), a);
+  assert.ok(a.startsWith('<svg'));
 });

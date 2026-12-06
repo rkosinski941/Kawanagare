@@ -20,9 +20,10 @@ import {
   repoFromSaved,
   streamFiles,
   streamMoves,
+  streamTree,
   toJson,
 } from './api.mjs';
-import { A, makeViewerRepo } from './fixture.mjs';
+import { A, makeAmbiguousForkRepo, makeForkTreeRepo, makeViewerRepo } from './fixture.mjs';
 
 const texts = (lines) => lines.map((l) => l.text);
 
@@ -321,4 +322,74 @@ test('resolution_dormant: a resolution whose input move is off keeps its lines i
   assert.equal(line.inactive_reason, 'resolution_dormant');
   const dm = streamMoves(dormant).moves.find((m) => m.id === O.m122);
   assert.deepEqual([dm.resolves, dm.resolution_active], [true, false]);
+});
+
+test('streamTree: fixture forks hang off main; pulls show as pulled_since_fork', () => {
+  const repo = makeViewerRepo();
+  const doc = streamTree(repo);
+  assert.equal(doc.schema, 'kawa-viewer/tree/v1');
+  assert.equal(doc.parent_rule, 'inferred_longest_prefix_v1');
+  assert.equal(doc.focused_stream, null);
+  assert.deepEqual(doc.forest, [
+    { stream: 'main', children: [{ stream: 'early', children: [] }, { stream: 'side', children: [] }] },
+  ]);
+  const by = Object.fromEntries(doc.streams.map((s) => [s.stream, s]));
+  assert.equal(by.main.parent, null);
+  assert.equal(by.main.parent_inferred, false);
+  assert.deepEqual(by.main.moves, ['seed', 'm2', 'm3']);
+  assert.deepEqual(by.side.parent, 'main');
+  assert.equal(by.side.parent_inferred, true);
+  assert.equal(by.side.parent_ambiguous, false);
+  assert.equal(by.side.match, 'exact');
+  assert.equal(by.side.fork_point, 'm3');
+  assert.deepEqual(by.side.shared_moves, ['seed', 'm2', 'm3']);
+  assert.deepEqual(by.side.carried_moves, ['seed', 'm2', 'm3']);
+  assert.deepEqual(by.side.moves, ['seed', 'm2']);
+  assert.deepEqual(by.side.diverged_moves, []);
+  assert.deepEqual(by.side.pulled_since_fork, ['m3']);
+  assert.deepEqual(by.early.parent, 'main');
+  assert.deepEqual(by.early.pulled_since_fork, ['m2', 'm3']);
+  assert.deepEqual(doc.warnings, []);
+  const ctx = openStreamView(repo, 'side');
+  assert.equal(streamTree(ctx).focused_stream, 'side');
+  assert.equal(toJson(streamTree(ctx).streams), toJson(doc.streams));
+});
+
+test('streamTree: multi-level forks and parent divergence after the fork point', () => {
+  const doc = streamTree(makeForkTreeRepo());
+  assert.deepEqual(doc.forest, [{ stream: 'trunk', children: [{ stream: 'mid', children: [{ stream: 'leaf', children: [] }] }] }]);
+  const by = Object.fromEntries(doc.streams.map((s) => [s.stream, s]));
+  assert.equal(by.trunk.parent, null);
+  assert.deepEqual(by.trunk.moves, ['a', 'b', 'd']);
+  assert.deepEqual([by.mid.parent, by.mid.fork_point, by.mid.shared_moves, by.mid.diverged_moves, by.mid.parent_diverged_moves],
+    ['trunk', 'b', ['a', 'b'], ['c'], ['d']]);
+  assert.deepEqual([by.leaf.parent, by.leaf.fork_point, by.leaf.shared_moves, by.leaf.diverged_moves],
+    ['mid', 'c', ['a', 'b', 'c'], []]);
+  assert.deepEqual(doc.warnings, []);
+});
+
+test('streamTree: ambiguous parent is flagged and then named in UTF-16 order', () => {
+  const doc = streamTree(makeAmbiguousForkRepo());
+  const gamma = doc.streams.find((s) => s.stream === 'gamma');
+  assert.equal(gamma.parent, 'alpha');
+  assert.equal(gamma.parent_inferred, true);
+  assert.equal(gamma.parent_ambiguous, true);
+  assert.deepEqual(gamma.infer_basis.tied_streams, ['alpha', 'beta']);
+  assert.deepEqual(doc.warnings, [{
+    code: 'parent_ambiguous',
+    stream: 'gamma',
+    parent: 'alpha',
+    tied_streams: ['alpha', 'beta'],
+    shared_moves: ['a', 'b'],
+  }]);
+  assert.deepEqual(doc.forest.map((n) => n.stream), ['alpha', 'beta']);
+});
+
+test('streamTree: deterministic, read-only, rejects a bad argument', () => {
+  const repo = makeForkTreeRepo();
+  const before = toJson({ scripts: repo.scripts, events: repo.repoEvents, seq: repo.seq });
+  const first = toJson(streamTree(repo));
+  assert.equal(toJson(streamTree(repo)), first);
+  assert.equal(toJson({ scripts: repo.scripts, events: repo.repoEvents, seq: repo.seq }), before);
+  assert.throws(() => streamTree({}), (err) => err.code === 'repo_invalid');
 });

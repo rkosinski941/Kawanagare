@@ -9,7 +9,8 @@
  *   node viewer/cli.mjs moves   --repo <repo.json> --stream <name>
  *   node viewer/cli.mjs move    --repo <repo.json> --stream <name> --move <id>
  *   node viewer/cli.mjs line    --repo <repo.json> --stream <name> --line <id>
- *   node viewer/cli.mjs html    --repo <repo.json> --stream <name> --out <file.html> [--inactive none|stream|all] [--title <text>]
+ *   node viewer/cli.mjs tree    --repo <repo.json> [--stream <name>]
+ *   node viewer/cli.mjs html    --repo <repo.json> --out <file.html> [--stream <name>] [--inactive none|stream|all] [--title <text>]
  *
  * JSON commands print canonical JSON (sorted keys, one line) to stdout; add --pretty for
  * indented output. `html` writes the file and prints a canonical JSON receipt.
@@ -27,6 +28,7 @@ import {
   openStreamView,
   streamFiles,
   streamMoves,
+  streamTree,
   toJson,
 } from './api.mjs';
 import { renderHtml } from './html.mjs';
@@ -38,7 +40,8 @@ const COMMANDS = {
   moves: { needs: ['repo', 'stream'], opts: [] },
   move: { needs: ['repo', 'stream', 'move'], opts: [] },
   line: { needs: ['repo', 'stream', 'line'], opts: [] },
-  html: { needs: ['repo', 'stream', 'out'], opts: ['inactive', 'title'] },
+  tree: { needs: ['repo'], opts: ['stream'] },
+  html: { needs: ['repo', 'out'], opts: ['stream', 'inactive', 'title'] },
 };
 
 class UsageError extends Error {}
@@ -69,10 +72,15 @@ export function parseArgs(argv) {
 export function run(args) {
   const repo = loadRepo(args.repo);
   if (args.command === 'streams') return listStreams(repo);
+  if (args.command === 'tree') {
+    if (args.stream) return streamTree(openStreamView(repo, args.stream));
+    return streamTree(repo);
+  }
   if (args.command === 'html') {
-    const html = renderHtml(repo, args.stream, { inactive: args.inactive, title: args.title });
+    const html = renderHtml(repo, args.stream ?? null, { inactive: args.inactive, title: args.title });
     writeFileSync(args.out, html);
-    return { schema: 'kawa-viewer/receipt/v1', stream: args.stream, out: args.out, bytes: Buffer.byteLength(html) };
+    const names = args.stream ? [args.stream] : Object.keys(repo.streams).sort();
+    return { schema: 'kawa-viewer/receipt/v1', stream: args.stream ?? null, streams: names, out: args.out, bytes: Buffer.byteLength(html) };
   }
   const ctx = openStreamView(repo, args.stream);
   if (args.command === 'files') return streamFiles(ctx);

@@ -8,7 +8,7 @@
  * Stream `side`: forked from main, then m3 pulled (m3 not on stream).
  * Stream `early`: forked from main, then m3 and m2 pulled (only seed on).
  */
-import { checkin, createRepo, forkStream, pull } from '../m3/engine.mjs';
+import { carry, checkin, createRepo, forkStream, openStream, pull } from '../m3/engine.mjs';
 import { beforeFromView, mintScript } from '../m3/mint.mjs';
 import { inspect } from '../m3/engine.mjs';
 import { withIntent } from '../m3/fixture.mjs';
@@ -77,5 +77,44 @@ export function makeViewerRepo() {
   forkStream(repo, 'main', 'early');
   pull(repo, 'early', 'm3');
   pull(repo, 'early', 'm2');
+  return repo;
+}
+
+/**
+ * Multi-level forks: trunk [a,b] then d; mid forked at [a,b] then c; leaf forked from mid at [a,b,c].
+ */
+export function makeForkTreeRepo() {
+  const repo = createRepo();
+  const nodes = [{ id: 'p:root', kind: 'pool', root: true }, { id: 'n:t', kind: 'file' }];
+  const entries = [{ id: 'E:t', pool: 'p:root', node: 'n:t', name: 't.txt' }];
+  const line = (move, bytes) => ({ id: `L:${move}:0`, node: 'n:t', bytes, after: 'START', before: 'END' });
+  const ok = (r, id) => { if (!r.ok) throw new Error(`${id} refused: ${r.message}`); };
+  ok(checkin(repo, 'trunk', withIntent({ id: 'a', orderKey: '1', nodes, entries, lines: [line('a', 'a\n')] })), 'a');
+  ok(checkin(repo, 'trunk', withIntent({ id: 'b', orderKey: '2', saw: ['a'], off: ['L:a:0'], lines: [line('b', 'b\n')] }, { targets: [{ node: 'n:t' }] })), 'b');
+  forkStream(repo, 'trunk', 'mid');
+  ok(checkin(repo, 'mid', withIntent({ id: 'c', orderKey: '3', saw: ['b'], off: ['L:b:0'], lines: [line('c', 'c\n')] }, { targets: [{ node: 'n:t' }] })), 'c');
+  forkStream(repo, 'mid', 'leaf');
+  ok(checkin(repo, 'trunk', withIntent({ id: 'd', orderKey: '4', saw: ['b'], off: ['L:b:0'], lines: [line('d', 'd\n')] }, { targets: [{ node: 'n:t' }] })), 'd');
+  return repo;
+}
+
+/**
+ * Two streams hold the same moves (alpha by check-in, beta by carry). Forking alpha to gamma
+ * leaves alpha and beta as equal parent candidates.
+ */
+export function makeAmbiguousForkRepo() {
+  const repo = createRepo();
+  const nodes = [{ id: 'p:root', kind: 'pool', root: true }, { id: 'n:t', kind: 'file' }];
+  const entries = [{ id: 'E:t', pool: 'p:root', node: 'n:t', name: 't.txt' }];
+  const line = (move, bytes) => ({ id: `L:${move}:0`, node: 'n:t', bytes, after: 'START', before: 'END' });
+  const ok = (r, id) => { if (!r.ok) throw new Error(`${id} refused: ${r.message}`); };
+  ok(checkin(repo, 'alpha', withIntent({ id: 'a', orderKey: '1', nodes, entries, lines: [line('a', 'a\n')] })), 'a');
+  ok(checkin(repo, 'alpha', withIntent({ id: 'b', orderKey: '2', saw: ['a'], off: ['L:a:0'], lines: [line('b', 'b\n')] }, { targets: [{ node: 'n:t' }] })), 'b');
+  openStream(repo, 'beta');
+  const c1 = carry(repo, 'beta', 'a', { withNeeds: true });
+  ok(c1, 'carry a');
+  const c2 = carry(repo, 'beta', 'b', { withNeeds: true });
+  ok(c2, 'carry b');
+  forkStream(repo, 'alpha', 'gamma');
   return repo;
 }

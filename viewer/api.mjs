@@ -41,6 +41,7 @@ export const SCHEMA = Object.freeze({
   moves: 'kawa-viewer/moves/v1',
   move: 'kawa-viewer/move/v1',
   line: 'kawa-viewer/line/v1',
+  tree: 'kawa-viewer/tree/v1',
 });
 
 export const INACTIVE_REASONS = Object.freeze([
@@ -505,5 +506,248 @@ export function lineInfo(ctx, lineId) {
     line: lineObject(ctx, rec, index),
     replaces_chain: chain,
     warnings: ctx.warnings.filter((w) => w.record === 'line' && w.id === lineId),
+  };
+}
+
+/** Parent inference rule id (forks do not record a source stream; EG-V4). */
+export const PARENT_RULE = 'inferred_longest_prefix_v1';
+
+function isCtx(input) {
+  return !!(input && input.repo && input.stream && input.view);
+}
+
+function isRepo(input) {
+  return !!(input && input.streams && input.scripts);
+}
+
+function treeInput(input) {
+  if (isCtx(input)) return { repo: input.repo, focused: input.stream };
+  if (isRepo(input)) return { repo: input, focused: null };
+  throw new ViewerError('repo_invalid', 'streamTree needs a repo or a stream context');
+}
+
+function liveEvents(repo, name) {
+  return (repo.streams[name].events || []).filter((ev) => !ev.rejected);
+}
+
+/** Fold one flow-log event onto a move list (same rules as m3/engine.mjs fold). */
+function foldEvent(on, onSet, ev) {
+  const add = (id) => {
+    if (!id || onSet.has(id)) return;
+    on.push(id);
+    onSet.add(id);
+  };
+  const remove = (id) => {
+    if (!onSet.has(id)) return;
+    onSet.delete(id);
+    const at = on.indexOf(id);
+    if (at >= 0) on.splice(at, 1);
+  };
+  if (ev.kind === 'checkin' || ev.kind === 'restore') add(ev.move);
+  else if (ev.kind === 'carry') for (const id of ev.moves || []) add(id);
+  else if (ev.kind === 'pull') remove(ev.move);
+  else if (ev.kind === 'pull_raft') for (const id of ev.moves || []) remove(id);
+}
+
+function foldStream(repo, name) {
+  const on = [];
+  const onSet = new Set();
+  for (const ev of liveEvents(repo, name)) foldEvent(on, onSet, ev);
+  return on;
+}
+
+function sameMoves(a, b) {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+function prefixLen(a, b) {
+  const n = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < n && a[i] === b[i]) i += 1;
+  return i;
+}
+
+function firstForkCarry(repo, name) {
+  for (const ev of liveEvents(repo, name)) {
+    if (ev.kind === 'carry' && ev.via === 'fork') return ev;
+  }
+  return null;
+}
+
+/**
+ * Streams that, at or before forkSeq, held a prefix of `carried`. A stream that obtained
+ * exactly `carried` only from a `via:fork` carry of that same list is a sibling (or a
+ * copy of this fork), not a parent.
+ */
+function parentCandidates(repo, child, forkSeq, carried) {
+  const out = [];
+  for (const name of Object.keys(repo.streams)) {
+    if (name === child) continue;
+    const on = [];
+    const onSet = new Set();
+    let best = null;
+    for (const ev of liveEvents(repo, name)) {
+      if (ev.seq != null && forkSeq != null && ev.seq > forkSeq) break;
+      foldEvent(on, onSet, ev);
+      const viaSibling = ev.kind === 'carry' && ev.via === 'fork' && sameMoves(ev.moves || [], carried);
+      if (viaSibling) continue;
+      const length = prefixLen(on, carried);
+      if (length === 0) continue;
+      const exact = sameMoves(on, carried);
+      const at = ev.seq != null ? ev.seq : 0;
+      if (
+        !best ||
+        length > best.length ||
+        (length === best.length && exact && !best.exact) ||
+        (length === best.length && exact === best.exact && at >= best.at_seq)
+      ) {
+        best = { length, exact, at_seq: at, shared_moves: carried.slice(0, length) };
+      }
+    }
+    if (best) out.push({ stream: name, ...best });
+  }
+  out.sort((a, b) => b.length - a.length || Number(b.exact) - Number(a.exact) || cmpCodeUnit(a.stream, b.stream));
+  return out;
+}
+
+function buildForest(nodes) {
+  const byName = new Map(nodes.map((n) => [n.stream, n]));
+  const childrenOf = new Map();
+  for (const n of nodes) childrenOf.set(n.stream, []);
+  const roots = [];
+  const warnings = [];
+  for (const n of nodes) {
+    if (!n.parent) {
+      roots.push(n.stream);
+      continue;
+    }
+    if (!byName.has(n.parent)) {
+      warnings.push({ code: 'parent_unknown', stream: n.stream, parent: n.parent });
+      roots.push(n.stream);
+      continue;
+    }
+    childrenOf.get(n.parent).push(n.stream);
+  }
+  // Break cycles: a node that reaches itself through parent links becomes a root.
+  for (const n of nodes) {
+    const seen = new Set();
+    let cur = n.stream;
+    while (byName.get(cur)?.parent) {
+      if (seen.has(cur)) {
+        warnings.push({ code: 'parent_cycle', stream: n.stream, parent: n.parent, cycle: [...seen, cur] });
+        const kids = childrenOf.get(n.parent) || [];
+        const at = kids.indexOf(n.stream);
+        if (at >= 0) kids.splice(at, 1);
+        if (!roots.includes(n.stream)) roots.push(n.stream);
+        n.parent_cycle = true;
+        break;
+      }
+      seen.add(cur);
+      cur = byName.get(cur).parent;
+    }
+  }
+  const walk = (name) => ({
+    stream: name,
+    children: childrenOf.get(name).slice().sort(cmpCodeUnit).map(walk),
+  });
+  roots.sort(cmpCodeUnit);
+  return { forest: roots.map(walk), cycleWarnings: warnings };
+}
+
+/**
+ * Stream tree for a repo or a stream context. Parent of a forked stream is inferred:
+ * the source stream is not recorded on a `via:fork` carry (EG-V4). Rule PARENT_RULE:
+ * the parent is the stream whose move list, at or before the fork event, has the
+ * longest prefix of the fork's carried moves. A stream that obtained exactly those
+ * moves only via a `via:fork` carry of the same list is not a parent. Ties are
+ * flagged (`parent_ambiguous`) and then broken by UTF-16 stream name. Roots have
+ * `parent: null` and `parent_inferred: false`.
+ *
+ * Accepts a stream context from `openStreamView` or a replayed repo. A context sets
+ * `focused_stream`; a repo leaves it null.
+ */
+export function streamTree(input) {
+  const { repo, focused } = treeInput(input);
+  const names = Object.keys(repo.streams).sort(cmpCodeUnit);
+  const warnings = [];
+  const nodes = [];
+  for (const name of names) {
+    const moves = foldStream(repo, name);
+    const fork = firstForkCarry(repo, name);
+    const carried = fork ? (fork.moves || []).slice() : null;
+    let parent = null;
+    let parentInferred = false;
+    let parentAmbiguous = false;
+    let match = 'none';
+    let shared = [];
+    let inferBasis = { rule: PARENT_RULE, match_length: 0, tied_streams: [] };
+    if (fork && carried && carried.length) {
+      parentInferred = true;
+      const candidates = parentCandidates(repo, name, fork.seq, carried);
+      const bestLen = candidates.length ? candidates[0].length : 0;
+      const tied = candidates.filter((c) => c.length === bestLen && bestLen > 0);
+      if (tied.length === 0) {
+        warnings.push({ code: 'parent_unresolved', stream: name, carried_moves: carried.slice() });
+      } else {
+        const chosen = tied[0];
+        parent = chosen.stream;
+        match = chosen.exact ? 'exact' : 'prefix';
+        shared = chosen.shared_moves.slice();
+        inferBasis = {
+          rule: PARENT_RULE,
+          match_length: chosen.length,
+          match,
+          at_seq: chosen.at_seq,
+          shared_moves: shared.slice(),
+          tied_streams: tied.map((c) => c.stream),
+        };
+        if (tied.length > 1) {
+          parentAmbiguous = true;
+          warnings.push({
+            code: 'parent_ambiguous',
+            stream: name,
+            parent,
+            tied_streams: tied.map((c) => c.stream),
+            shared_moves: shared.slice(),
+          });
+        }
+      }
+    } else if (fork && carried && carried.length === 0) {
+      parentInferred = true;
+      warnings.push({ code: 'parent_unresolved', stream: name, carried_moves: [] });
+    }
+    const sharedMoves = shared.length ? shared : (parent ? [] : []);
+    const pulled = (carried || sharedMoves).filter((id) => !moves.includes(id));
+    const diverged = moves.filter((id) => !sharedMoves.includes(id));
+    // When there is no parent, "diverged" is the stream's own history; leave it empty for roots.
+    const divergedMoves = parent || fork ? diverged : [];
+    const parentMoves = parent ? foldStream(repo, parent) : [];
+    const parentDiverged = parentMoves.filter((id) => !sharedMoves.includes(id));
+    nodes.push({
+      stream: name,
+      parent,
+      parent_inferred: parentInferred,
+      parent_ambiguous: parentAmbiguous,
+      fork_point: sharedMoves.length ? sharedMoves[sharedMoves.length - 1] : null,
+      shared_moves: sharedMoves,
+      carried_moves: carried,
+      match,
+      moves,
+      diverged_moves: parent || fork ? divergedMoves : [],
+      pulled_since_fork: parent || fork ? pulled : [],
+      parent_diverged_moves: parent ? parentDiverged : [],
+      infer_basis: inferBasis,
+    });
+  }
+  const { forest, cycleWarnings } = buildForest(nodes);
+  warnings.push(...cycleWarnings);
+  warnings.sort((a, b) => cmpCodeUnit(a.code, b.code) || cmpCodeUnit(a.stream, b.stream));
+  return {
+    schema: SCHEMA.tree,
+    focused_stream: focused,
+    parent_rule: PARENT_RULE,
+    streams: nodes,
+    forest,
+    warnings,
   };
 }

@@ -51,6 +51,15 @@ test('cli: JSON commands exit 0 and print canonical JSON', () => {
     assert.equal(JSON.parse(node(['move', '--repo', file, '--stream', 'main', '--move', 'm2']).stdout).counts.added, 2);
     assert.equal(JSON.parse(node(['line', '--repo', file, '--stream', 'main', '--line', 'L:m2:0']).stdout).line.move, 'm2');
     assert.equal(JSON.parse(node(['files', '--repo', file, '--stream', 'main']).stdout).files.length, 1);
+    const tree = node(['tree', '--repo', file]);
+    assert.equal(tree.status, 0, tree.stderr);
+    const doc = JSON.parse(tree.stdout);
+    assert.equal(doc.schema, 'kawa-viewer/tree/v1');
+    assert.equal(doc.focused_stream, null);
+    assert.deepEqual(doc.forest[0].stream, 'main');
+    const focused = JSON.parse(node(['tree', '--repo', file, '--stream', 'side']).stdout);
+    assert.equal(focused.focused_stream, 'side');
+    assert.equal(focused.forest[0].children.find((c) => c.stream === 'side').stream, 'side');
   });
 });
 
@@ -63,8 +72,19 @@ test('cli: html writes the page and prints a receipt; repo file unchanged', () =
     const html = readFileSync(out, 'utf8');
     const receipt = JSON.parse(res.stdout);
     assert.deepEqual([receipt.schema, receipt.stream, receipt.out, receipt.bytes], ['kawa-viewer/receipt/v1', 'main', out, Buffer.byteLength(html)]);
+    assert.deepEqual(receipt.streams, ['main']);
     assert.match(html, /<title>T<\/title>/);
+    assert.match(html, /id="stream-tree"/);
     assert.equal(readFileSync(file, 'utf8'), before);
+    const allOut = join(dir, 'all.html');
+    const all = node(['html', '--repo', file, '--out', allOut]);
+    assert.equal(all.status, 0, all.stderr);
+    const allReceipt = JSON.parse(all.stdout);
+    assert.equal(allReceipt.stream, null);
+    assert.deepEqual(allReceipt.streams, ['early', 'main', 'side']);
+    const allHtml = readFileSync(allOut, 'utf8');
+    assert.match(allHtml, /id="stream:early"/);
+    assert.match(allHtml, /id="stream:main"/);
   });
 });
 
