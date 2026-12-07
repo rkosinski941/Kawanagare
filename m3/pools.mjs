@@ -287,6 +287,75 @@ export function selfConflicts(script, policy = DEFAULT_POLICY, knownPools = new 
     adj.get(entry.pool).push(entry.node);
   }
   if (graphHasCycle(adj)) reasons.push({ code: 'cycle' });
+  reasons.push(...recordConflicts(script));
+  return reasons;
+}
+
+/**
+ * Line and id checks inside one move (D-M1-25, D-M1-27; proposed). Each is a move that
+ * conflicts with itself, refused at check-in (spec 3, T19):
+ *   duplicate_id   one line, entry, attribute or node id twice in the move (G2 same move)
+ *   anchor_cycle   the move's own lines order themselves in a loop through `after` and
+ *                  `before`, or a line names itself as `after`, `before` or `replaces` (G5)
+ * Reasons come in this order, each in record order. `replaces` without a switch-off of the
+ * replaced line is legal (spec 2, T-W04) and is not checked here.
+ */
+function recordConflicts(script) {
+  const reasons = [];
+  const lists = [
+    ['line', script.lines],
+    ['entry', script.entries],
+    ['attribute', script.attributes],
+    ['node', script.nodes],
+  ];
+  for (const [record, items] of lists) {
+    const seen = new Set();
+    const reported = new Set();
+    for (const item of items) {
+      if (seen.has(item.id) && !reported.has(item.id)) {
+        reasons.push({ code: 'duplicate_id', record, id: item.id });
+        reported.add(item.id);
+      }
+      seen.add(item.id);
+    }
+  }
+
+  // Order edges among the move's own lines: after -> line -> before. A self reference is a loop.
+  const own = new Set(script.lines.map((line) => line.id));
+  const adj = new Map();
+  const edge = (from, to) => {
+    if (!adj.has(from)) adj.set(from, []);
+    adj.get(from).push(to);
+  };
+  const looped = [];
+  for (const line of script.lines) {
+    if (line.after === line.id || line.before === line.id || line.replaces === line.id) {
+      looped.push(line.id);
+      continue;
+    }
+    if (own.has(line.after)) edge(line.after, line.id);
+    if (own.has(line.before)) edge(line.id, line.before);
+  }
+  const color = new Map();
+  const onLoop = new Set(looped);
+  const dfs = (id, stack) => {
+    color.set(id, 1);
+    stack.push(id);
+    for (const next of adj.get(id) || []) {
+      if (color.get(next) === 1) {
+        for (const member of stack.slice(stack.indexOf(next))) onLoop.add(member);
+      } else if (color.get(next) !== 2) dfs(next, stack);
+    }
+    stack.pop();
+    color.set(id, 2);
+  };
+  for (const line of script.lines) if (!color.has(line.id)) dfs(line.id, []);
+  for (const line of script.lines) {
+    if (onLoop.has(line.id)) {
+      reasons.push({ code: 'anchor_cycle', line: line.id });
+      onLoop.delete(line.id);
+    }
+  }
   return reasons;
 }
 
