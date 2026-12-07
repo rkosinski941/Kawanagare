@@ -13,6 +13,7 @@ import { DEFAULT_POLICY, insideWorktree, forbiddenName, nameKey } from './names.
 import {
   activeResolutions,
   cmpOrderKey,
+  orderKeyOf,
   deriveRoot,
   dormantReason,
   indexScripts,
@@ -456,7 +457,7 @@ function poolProblems(repo, moveId, moveList) {
   const viewWith = computeView(repo, withMove, repo.policy);
   const problems = [];
   const reachable = new Set(viewWith.reachable || []);
-  const root = deriveRoot({ ...repo.scripts, [script.id]: script });
+  const root = deriveRoot({ ...repo.scripts, [script.id]: script }, withMove);
   if (root) reachable.add(root);
   for (const entry of script.entries) {
     if (entry.pool === root) continue;
@@ -888,10 +889,11 @@ function redactionMap(repo) {
 
 export function computeView(repo, moveList, policy = repo.policy, scriptOverlay = null) {
   const scripts = scriptOverlay ? { ...repo.scripts, ...scriptOverlay } : repo.scripts;
-  const idx = indexScripts(scripts);
+  // One index per move list (G3): a move that is not on never changes this view.
+  const idx = indexScripts(scripts, moveList);
   const active = activeResolutions(idx, scripts, moveList);
   const onSet = new Set(moveList);
-  const root = deriveRoot(scripts);
+  const root = deriveRoot(scripts, moveList);
   const names = policy || repo.policy || DEFAULT_POLICY;
   const pools = poolView(idx, scripts, moveList, active, names, root);
   const woven = weaveFiles(idx, scripts, moveList, active, redactionMap(repo));
@@ -919,7 +921,7 @@ export function computeView(repo, moveList, policy = repo.policy, scriptOverlay 
     };
   });
 
-  const snags = [...woven.snags, ...pools.snags];
+  const snags = [...woven.snags, ...pools.snags, ...duplicateSnags(idx, scripts)];
   for (const snag of snags) {
     if (!snag.path && snag.node) {
       const file = files.find((item) => item.node === snag.node);
@@ -963,7 +965,7 @@ export function computeView(repo, moveList, policy = repo.policy, scriptOverlay 
     }
   }
   const referenced = referencedMoves(repo);
-  for (const sc of Object.values(scripts)) {
+  for (const sc of Object.values(scripts).sort((a, b) => cmpCodeUnit(a.id, b.id))) {
     if (!referenced.has(sc.id)) {
       notices.push({ kind: 'unattached', move: sc.id, detail: `${sc.id} was saved but never checked in` });
     }
@@ -994,6 +996,41 @@ export function computeView(repo, moveList, policy = repo.policy, scriptOverlay 
     root,
     ...intentInfo,
   };
+}
+
+/**
+ * Snag kind 12 `duplicate_id` (D-M1-25, proposed; G1, G2). One snag per repeated id among the
+ * on-moves of this view: a line, entry, attribute or node id that two records define, in two
+ * moves or twice in one move. The view keeps the first record in index order (`order_key`,
+ * then move id, then record order) and names its move in `kept`; the other records are not
+ * shown. `sides` are the makers in `order_key` then move id order with their record counts.
+ */
+function duplicateSnags(idx, scripts) {
+  const snags = [];
+  const tables = { line: idx.lines, entry: idx.entries, attribute: idx.attrs, node: idx.nodes };
+  for (const dup of idx.duplicates || []) {
+    const kept = tables[dup.record][dup.id];
+    const counts = new Map();
+    for (const moveId of dup.makers) counts.set(moveId, (counts.get(moveId) || 0) + 1);
+    const sideMoves = [...counts.keys()].sort((a, b) => cmpOrderKey(orderKeyOf(scripts, a), orderKeyOf(scripts, b)) || cmpCodeUnit(a, b));
+    const snag = {
+      kind: 12,
+      code: 'duplicate_id',
+      twin: false,
+      spot: `${dup.record}:${dup.id}`,
+      record: dup.record,
+      id: dup.id,
+      moves: sideMoves.slice().sort(cmpCodeUnit),
+      sides: sideMoves.map((moveId) => ({ move: moveId, count: counts.get(moveId) })),
+      kept: kept ? kept.addedBy : null,
+      detail: `${dup.record} id ${dup.id} is defined ${dup.makers.length} times by ${sideMoves.join(', ')}`,
+    };
+    if (dup.record === 'node') snag.node = dup.id;
+    else if (kept && kept.node) snag.node = kept.node;
+    if (dup.record === 'entry' && kept) snag.pool = kept.pool;
+    snags.push(snag);
+  }
+  return snags;
 }
 
 function collectIntentInfo(scripts, idx, moveList) {
@@ -1059,7 +1096,8 @@ function collectIntentInfo(scripts, idx, moveList) {
 }
 
 function waitingSite(repo, moveId) {
-  for (const stream of Object.values(repo.streams)) {
+  for (const name of Object.keys(repo.streams).sort(cmpCodeUnit)) {
+    const stream = repo.streams[name];
     for (const ev of stream.events) {
       if ((ev.move === moveId || (ev.moves || []).includes(moveId)) && ev.site) return ev.site;
     }

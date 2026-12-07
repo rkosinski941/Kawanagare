@@ -522,7 +522,28 @@ function lineSnags(idx, scripts, moveList, activeRes, visible, replacers, slots,
 
   for (const [lineId, offs] of Object.entries(idx.lineOffBy)) {
     const target = idx.lines[lineId];
-    if (!target) continue;
+    if (!target) {
+      // D-M1-26 (proposed, G5): a switch-off of an id that is not in any known script follows
+      // the D-M1-24 unknown-anchor rule. A mint-v1 id whose named move is waiting raises no
+      // kind 4 (the waiting notice stands); every other unknown id is kind 4, `need` null.
+      const parsed = parseMintLineId(lineId);
+      if (parsed && waitingMoves.includes(parsed.move)) continue;
+      for (const moveId of offs) {
+        if (!onSet.has(moveId) || !effectsCount(scripts, moveId, activeRes)) continue;
+        snags.push({
+          kind: 4,
+          code: 'missing_need',
+          twin: false,
+          spot: lineId,
+          node: null,
+          moves: [moveId],
+          lines: [lineId],
+          need: null,
+          detail: `move ${moveId} switches off ${lineId}, which is not in any script`,
+        });
+      }
+      continue;
+    }
     for (const moveId of offs) {
       if (!onSet.has(moveId) || !effectsCount(scripts, moveId, activeRes)) continue;
       if (onSet.has(target.addedBy)) continue;

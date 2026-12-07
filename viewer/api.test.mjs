@@ -238,12 +238,15 @@ test('duplicate_record_id warning: two moves define one line id', () => {
   assert.deepEqual(ctx.warnings, [{ code: 'duplicate_record_id', record: 'line', id: 'L:shared:0', moves: ['d1', 'd2'] }]);
   assert.deepEqual(streamFiles(ctx).warnings, ctx.warnings);
   const info = lineInfo(ctx, 'L:shared:0');
-  assert.equal(info.line.move, 'd2', 'the engine keeps the last record');
+  assert.equal(info.line.move, 'd1', 'the engine keeps the first record by order_key (D-M1-25)');
   assert.equal(info.line.attribution_consistent, false, 'id names move "shared", which is neither');
   assert.deepEqual(info.warnings, ctx.warnings);
-  const d1 = moveLines(ctx, 'd1');
-  assert.equal(d1.added[0].move, 'd1');
-  assert.equal(d1.added[0].superseded_by_move, 'd2');
+  const d2 = moveLines(ctx, 'd2');
+  assert.equal(d2.added[0].move, 'd2');
+  assert.equal(d2.added[0].superseded_by_move, 'd1');
+  // The engine now reports the repeat as snag kind 12 on the stream (D-M1-25).
+  const dup = ctx.view.snags.filter((s) => s.kind === 12);
+  assert.deepEqual(dup.map((s) => [s.code, s.spot, s.moves, s.kept]), [['duplicate_id', 'line:L:shared:0', ['d1', 'd2'], 'd1']]);
 });
 
 test('whole_content file: no line records, reported as such', () => {
