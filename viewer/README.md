@@ -69,7 +69,7 @@ replaces, replaced_by[], after, before, status, inactive_reason, off_by[{move,on
 
 Move footprint row (`streamMoves().moves[].files[]`): `node`, `node_kind`, `path`, `path_present`, `lines_added`, `lines_added_active`, `lines_removed`, `entries_added`, `entries_removed`, `node_created`. `totals.files` counts `node_kind: file`.
 
-`warnings` entry: `{code: "duplicate_record_id", record: line|node|entry, id, moves[]}`. Two moves defined one id. The engine keeps the last record (`indexScripts`, last-wins) and raises no snag. The viewer reports the engine's choice and this warning. See ENGINE-GAPS below.
+`warnings` entry: `{code: "duplicate_record_id", record: line|node|entry, id, moves[]}`. Two moves anywhere in the repo defined one id (repo-wide, so it also lists repeats whose makers are on different streams). The engine indexes one stream at a time, on-moves first, keeps the first record by `order_key` then move id, and raises snag kind 12 `duplicate_id` on a stream where two on-moves define one id (D-M1-25, proposed). The viewer uses the same per-stream index, so its attribution matches the engine view.
 
 ## Stream tree (`streamTree`)
 
@@ -110,7 +110,7 @@ Other sections: header (stream, exportable, snag count, file and move counts), f
 ## ENGINE-GAPS (flagged, not patched)
 
 ```
-EG-V1  indexScripts last-wins on duplicate line, node and entry ids; no snag. The viewer warns (duplicate_record_id).
+EG-V1  closed by D-M1-25 (proposed): duplicate ids are snag kind 12 on the stream; the index is per stream and order-independent. The viewer still warns repo-wide (duplicate_record_id).
 EG-V2  The engine exposes no per-line history order for inactive lines. The page lists inactive lines apart from the live text, not interleaved at their old positions.
 EG-V3  The saved-repo file format has no engine writer or reader in m3/; replayRepo takes the parsed object. The viewer reads {scripts, streams, repoEvents, seq}.
 EG-V4  forkStream writes a via:fork carry with the carried moves, but the event's parent field is the previous event on the new stream (null) and the source stream name is not stored. The viewer infers the parent (parent_rule inferred_longest_prefix_v1) and sets parent_inferred. Not patched in the engine.
