@@ -6,7 +6,24 @@
  * while that resolution is active.
  */
 
-export function indexScripts(scripts) {
+/**
+ * Index line, entry, attribute and node records by id (D-M1-25, proposed).
+ *
+ * Scripts are walked in one canonical order: `order_key` (spec 2 comparison), then move id by
+ * UTF-16 code unit, and inside a script in record order. The key order of `scripts` never
+ * changes the result (G4).
+ *
+ * When `moveList` is given the index is the view of that move list (one stream): records of
+ * on-moves come first, so a record of a move that is not on can never replace a record of an
+ * on-move (G3). Records of other moves stay in the index only for ids no on-move defines, so
+ * kind 4 can still name the missing maker.
+ *
+ * One record per id: the first in that order is kept. Every id defined more than once in the
+ * scope (the on-moves when `moveList` is given, else every script) is listed in `duplicates`
+ * as `{record, id, makers}`; `makers` holds one move id per record, in index order, so a
+ * repeat inside one move shows the move twice. Duplicates raise snag kind 12 (G1, G2).
+ */
+export function indexScripts(scripts, moveList = null) {
   const lines = Object.create(null);
   const entries = Object.create(null);
   const attrs = Object.create(null);
@@ -14,19 +31,47 @@ export function indexScripts(scripts) {
   const lineOffBy = Object.create(null);
   const entryOffBy = Object.create(null);
   const attrOffBy = Object.create(null);
+  const onSet = moveList ? new Set(moveList) : null;
+  const inScope = (sc) => !onSet || onSet.has(sc.id);
+  const makers = { line: new Map(), entry: new Map(), attribute: new Map(), node: new Map() };
 
-  for (const sc of Object.values(scripts)) {
-    if (!sc || sc.signature === 'bad') continue;
-    for (const n of sc.nodes) nodes[n.id] = { ...n, addedBy: sc.id };
-    for (const line of sc.lines) lines[line.id] = { ...line, addedBy: sc.id };
-    for (const entry of sc.entries) entries[entry.id] = { ...entry, addedBy: sc.id };
-    for (const attr of sc.attributes) attrs[attr.id] = { ...attr, addedBy: sc.id };
+  const ordered = Object.values(scripts).filter((sc) => sc && sc.signature !== 'bad');
+  ordered.sort((a, b) => (inScope(b) - inScope(a)) || cmpOrderKey(scriptKey(a), scriptKey(b)) || cmpCodeUnit(a.id, b.id));
+
+  const keep = (map, record, item, sc) => {
+    if (inScope(sc)) {
+      const list = makers[record];
+      if (!list.has(item.id)) list.set(item.id, []);
+      list.get(item.id).push(sc.id);
+    }
+    if (!Object.prototype.hasOwnProperty.call(map, item.id)) map[item.id] = { ...item, addedBy: sc.id };
+  };
+  for (const sc of ordered) {
+    for (const n of sc.nodes) keep(nodes, 'node', n, sc);
+    for (const line of sc.lines) keep(lines, 'line', line, sc);
+    for (const entry of sc.entries) keep(entries, 'entry', entry, sc);
+    for (const attr of sc.attributes) keep(attrs, 'attribute', attr, sc);
     for (const id of sc.off) push(lineOffBy, id, sc.id);
     for (const id of sc.entryOff) push(entryOffBy, id, sc.id);
     for (const id of sc.attrOff) push(attrOffBy, id, sc.id);
   }
 
-  return { lines, entries, attrs, nodes, lineOffBy, entryOffBy, attrOffBy };
+  const duplicates = [];
+  for (const record of DUPLICATE_RECORDS) {
+    for (const [id, list] of makers[record]) {
+      if (list.length > 1) duplicates.push({ record, id, makers: list.slice() });
+    }
+  }
+  duplicates.sort((a, b) => cmpCodeUnit(a.record, b.record) || cmpCodeUnit(a.id, b.id));
+
+  return { lines, entries, attrs, nodes, lineOffBy, entryOffBy, attrOffBy, duplicates };
+}
+
+/** Record kinds checked for repeated ids (D-M1-25), in report order. */
+export const DUPLICATE_RECORDS = Object.freeze(['line', 'entry', 'attribute', 'node']);
+
+function scriptKey(sc) {
+  return sc.orderKey != null ? sc.orderKey : sc.id;
 }
 
 function push(map, id, moveId) {
@@ -34,9 +79,16 @@ function push(map, id, moveId) {
   map[id].push(moveId);
 }
 
-export function deriveRoot(scripts) {
-  for (const sc of Object.values(scripts)) {
-    if (!sc || sc.signature === 'bad') continue;
+/**
+ * The root pool node. With `moveList`, a root node of an on-move is preferred (G3); scripts are
+ * walked in the canonical index order, so key order does not matter (G4).
+ */
+export function deriveRoot(scripts, moveList = null) {
+  const onSet = moveList ? new Set(moveList) : null;
+  const inScope = (sc) => !onSet || onSet.has(sc.id);
+  const ordered = Object.values(scripts).filter((sc) => sc && sc.signature !== 'bad');
+  ordered.sort((a, b) => (inScope(b) - inScope(a)) || cmpOrderKey(scriptKey(a), scriptKey(b)) || cmpCodeUnit(a.id, b.id));
+  for (const sc of ordered) {
     for (const n of sc.nodes) if (n.root) return n.id;
   }
   return null;

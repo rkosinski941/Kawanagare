@@ -16,8 +16,10 @@
  * Attribution: `move` is the move whose script holds the line record (the engine's
  * `addedBy`). For a mint-v1 id `L:<move>:<n>`, `id_move` is the move named in the id;
  * `attribution_consistent` is false when the two differ. The reported `warnings`
- * include `duplicate_record_id` when two moves define the same line, node or entry id
- * (the engine keeps the last record and raises no snag).
+ * include `duplicate_record_id` when two moves anywhere in the repo define the same line,
+ * node or entry id. The engine keeps the first record in `order_key`, then move id order,
+ * indexes one stream at a time (on-moves first), and raises snag kind 12 `duplicate_id` on a
+ * stream where two on-moves define one id (D-M1-25). The warning stays repo-wide.
  */
 import { readFileSync } from 'node:fs';
 import { inspect, replayRepo } from '../m3/engine.mjs';
@@ -143,8 +145,9 @@ export function openStreamView(repo, stream) {
   if (!repo.streams[stream]) throw new ViewerError('unknown_stream', `no stream ${stream}`);
   const view = inspect(repo, stream);
   const scripts = repo.scripts;
-  const idx = indexScripts(scripts);
   const on = view.moves.slice();
+  // The same per-stream index the engine view uses (D-M1-25), so attribution matches it.
+  const idx = indexScripts(scripts, on);
   const onSet = new Set(on);
   const active = activeResolutions(idx, scripts, on);
 
